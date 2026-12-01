@@ -27,6 +27,8 @@ fn main() {
         "../Sources/TrackWriter.swift",
         "../Sources/RecordingSession.swift",
         "RecorderBridge.swift",
+        "RecordingLibrary.swift",
+        "LibraryPlayback.swift",
     ];
     for source in sources {
         println!("cargo:rerun-if-changed={source}");

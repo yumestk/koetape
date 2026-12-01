@@ -27,3 +27,39 @@ button:focus-visible { outline: 2px solid #185ba5; outline-offset: 2px; }
 #issues:empty { margin: 0; }
 footer { margin-top: 14px; }
 #directory { color: #49556a; overflow-wrap: anywhere; margin: 6px 0 0; font-size: .85rem; }
+
+.pages { display: flex; gap: 8px; margin: 12px 0 18px; }
+.pages button[aria-pressed="true"] { background: #243c62; border-color: #243c62; color: #fff; }
+.recording-notice { margin: 0 0 16px; color: #49556a; }
+.library-heading { display: flex; justify-content: space-between; align-items: center; }
+#library-message, #library-error { margin: 6px 0 0; }
+#library-error { color: #8d261e; overflow-wrap: anywhere; }
+.library-layout { display: grid; grid-template-columns: minmax(135px, .85fr) minmax(220px, 1.25fr); gap: 12px; margin-top: 10px; align-items: start; }
+#library-list { list-style: none; margin: 0; padding: 0 3px 0 0; max-height: 365px; overflow: auto; }
+#library-list li + li { margin-top: 6px; }
+.recording-row { text-align: left; display: grid; width: 100%; min-width: 0; padding: 8px; gap: 2px; }
+.recording-row strong { overflow-wrap: anywhere; }
+.recording-row small { color: #49556a; }
+.recording-row[aria-pressed="true"] { background: #e3ebf8; border-color: #5274a2; }
+#library-player { min-width: 0; border: 1px solid #d9dfe8; border-radius: 10px; padding: 12px; background: #fff; }
+#selected-name { margin: 0; overflow-wrap: anywhere; }
+#alignment, #player-phase { margin: 4px 0; color: #49556a; font-size: .88rem; }
+#session-issues { margin: 4px 0; padding-left: 1.3em; color: #8d261e; font-size: .85rem; }
+#session-issues:empty { display: none; }
+.player-track { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px; margin-top: 8px; font-size: .86rem; }
+#player-time { font-variant-numeric: tabular-nums; }
+.track-volumes { display: grid; gap: 3px; margin: 8px 0; }
+.track-volumes label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: .85rem; }
+input[type="range"] { accent-color: #243c62; min-width: 50px; min-height: 24px; }
+#player-seek { width: 100%; }
+.track-volumes input { width: 46%; }
+dialog { border: 1px solid #cfd6e1; border-radius: 12px; width: min(360px, 80vw); color: #202838; }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { background: #20283855; overflow: hidden; overscroll-behavior: contain; }
+dialog p { overflow-wrap: anywhere; }
+dialog button.danger { color: #8d261e; }
+#library-name { display: block; box-sizing: border-box; width: 100%; margin: 4px 0 12px; font: inherit; padding: 6px; }
+@media (max-width: 470px) {
+  .library-layout { grid-template-columns: 1fr; }
+  #library-list { max-height: 150px; }
+}

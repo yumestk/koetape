@@ -35,6 +35,8 @@ private final class RecorderController: NSObject {
         )
     }
 
+    var blocksPlayback: Bool { state.closing || state.phase != "idle" }
+
     func snapshot() -> RecorderStatus {
         if let session {
             state.elapsedSeconds = session.elapsedSeconds
@@ -219,7 +221,7 @@ private final class RecorderController: NSObject {
 }
 
 // Rust may call from the event loop or a worker. Controller state is main-thread confined.
-private func onMain<T: Sendable>(_ action: @escaping @MainActor () -> T) -> T {
+func onMain<T: Sendable>(_ action: @escaping @MainActor () -> T) -> T {
     if Thread.isMainThread { return MainActor.assumeIsolated(action) }
     return DispatchQueue.main.sync { MainActor.assumeIsolated(action) }
 }
@@ -263,3 +265,6 @@ func irStatus() -> UnsafeMutablePointer<CChar>? {
 
 @_cdecl("ir_free_status")
 func irFreeStatus(_ status: UnsafeMutablePointer<CChar>?) { free(status) }
+
+@MainActor
+func recorderBlocksPlayback() -> Bool { RecorderController.shared.blocksPlayback }

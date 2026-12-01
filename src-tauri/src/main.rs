@@ -1,5 +1,5 @@
 use std::{
-    ffi::{CStr, c_char},
+    ffi::{CStr, CString, c_char},
     time::Duration,
 };
 use tauri::{AppHandle, RunEvent, WindowEvent};
@@ -12,25 +12,59 @@ unsafe extern "C" {
     fn ir_open_folder() -> bool;
     fn ir_status() -> *mut c_char;
     fn ir_free_status(status: *mut c_char);
+    fn kt_library_list() -> *mut c_char;
+    fn kt_library_action(request: *const c_char) -> *mut c_char;
+    fn kt_library_unload();
+}
+
+fn swift_json(status: *mut c_char) -> Result<serde_json::Value, String> {
+    // Native functions return owned NUL-terminated JSON. No audio is passed over this bridge.
+    if status.is_null() {
+        return Err("无法读取原生模块响应".into());
+    }
+    let parsed = unsafe { serde_json::from_slice(CStr::from_ptr(status).to_bytes()) };
+    unsafe { ir_free_status(status) };
+    parsed.map_err(|error| format!("原生模块响应格式错误：{error}"))
+}
+
+fn library_reply(status: *mut c_char) -> Result<serde_json::Value, String> {
+    let mut reply = swift_json(status)?;
+    if let Some(error) = reply.get("error").and_then(serde_json::Value::as_str) {
+        return Err(error.to_owned());
+    }
+    let value = reply["value"].take();
+    if value.is_null() {
+        return Err("资料库响应缺少数据".into());
+    }
+    Ok(value)
 }
 
 #[tauri::command]
 fn recorder_status() -> Result<serde_json::Value, String> {
-    // Swift returns an owned NUL-terminated allocation and provides its matching free.
-    let status = unsafe { ir_status() };
-    if status.is_null() {
-        return Err("无法读取录音状态".into());
-    }
-    let parsed = unsafe { serde_json::from_slice(CStr::from_ptr(status).to_bytes()) };
-    unsafe { ir_free_status(status) };
-    parsed.map_err(|error| format!("录音状态格式错误：{error}"))
+    swift_json(unsafe { ir_status() })
+}
+
+#[tauri::command]
+async fn library_list() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| library_reply(unsafe { kt_library_list() }))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn library_action(request: serde_json::Value) -> Result<serde_json::Value, String> {
+    let request = CString::new(request.to_string()).map_err(|e| e.to_string())?;
+    library_reply(unsafe { kt_library_action(request.as_ptr()) })
 }
 
 #[tauri::command]
 fn start_recording() -> Result<(), &'static str> {
-    unsafe { ir_start() }
-        .then_some(())
-        .ok_or("已有录音任务或应用正在退出")
+    if unsafe { ir_start() } {
+        unsafe { kt_library_unload() };
+        Ok(())
+    } else {
+        Err("已有录音任务或应用正在退出")
+    }
 }
 
 #[tauri::command]
@@ -72,7 +106,9 @@ fn main() {
             recorder_status,
             start_recording,
             stop_recording,
-            open_recording_folder
+            open_recording_folder,
+            library_list,
+            library_action
         ])
         .build(tauri::generate_context!())
         .expect("build KoeTape")

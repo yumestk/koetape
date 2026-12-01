@@ -1,3 +1,4 @@
+import "./library";
 import { invoke } from "@tauri-apps/api/core";
 
 type Status = {

@@ -10,27 +10,86 @@
   <main>
     <header>
       <h1>KoeTape</h1>
-      <p>录制系统声音和默认麦克风，并保存到本机。开始前请取得必要的录音同意。</p>
+      <nav class="pages" aria-label="主要页面">
+        <button id="recording-tab" type="button" aria-controls="recording-page" aria-pressed="true">Recording</button>
+        <button id="library-tab" type="button" aria-controls="library-page" aria-pressed="false">Library</button>
+      </nav>
     </header>
-    <section class="recorder" aria-labelledby="recording-title">
-      <h2 id="recording-title">录音</h2>
-      <p id="elapsed" role="timer" aria-label="录音持续时间">00:00</p>
-      <p id="status" role="status">正在连接录音模块</p>
-      <dl>
-        <div><dt>系统声音</dt><dd id="system">—</dd></div>
-        <div><dt>麦克风</dt><dd id="microphone">—</dd></div>
-      </dl>
-      <div class="controls">
-        <button id="start" type="button" lang="en" disabled>Start Recording</button>
-        <button id="stop" type="button" lang="en" disabled>Stop Recording</button>
+    <div id="recording-page">
+      <p class="recording-notice">录制系统声音和默认麦克风，并保存到本机。开始前请取得必要的录音同意。</p>
+      <section class="recorder" aria-labelledby="recording-title">
+        <h2 id="recording-title">录音</h2>
+        <p id="elapsed" role="timer" aria-label="录音持续时间">00:00</p>
+        <p id="status" role="status">正在连接录音模块</p>
+        <dl>
+          <div><dt>系统声音</dt><dd id="system">—</dd></div>
+          <div><dt>麦克风</dt><dd id="microphone">—</dd></div>
+        </dl>
+        <div class="controls">
+          <button id="start" type="button" lang="en" disabled>Start Recording</button>
+          <button id="stop" type="button" lang="en" disabled>Stop Recording</button>
+        </div>
+        <p id="issues" role="alert"></p>
+      </section>
+      <footer>
+        <button id="open" type="button" lang="en" disabled>Open Recording Folder</button>
+        <p id="directory"></p>
+      </footer>
+    </div>
+    <section id="library-page" hidden aria-labelledby="library-title">
+      <div class="library-heading">
+        <h2 id="library-title">历史录音</h2>
+        <button id="library-refresh" type="button">刷新</button>
       </div>
-      <p id="issues" role="alert"></p>
+      <p id="library-message" role="status"></p>
+      <p id="library-error" role="alert"></p>
+      <div class="library-layout">
+        <ul id="library-list" role="list" aria-label="录音列表"></ul>
+        <section id="library-player" aria-labelledby="selected-name" hidden>
+          <h3 id="selected-name"></h3>
+          <p id="alignment"></p>
+          <ul id="session-issues"></ul>
+          <div class="player-track">
+            <label for="player-seek">播放进度</label>
+            <span id="player-time" role="timer">0:00 / 0:00</span>
+            <input id="player-seek" type="range" min="0" max="0" step="0.01" value="0">
+          </div>
+          <p id="player-phase" role="status"></p>
+          <div class="controls">
+            <button type="button" id="player-play">播放</button>
+            <button type="button" id="player-stop">停止</button>
+          </div>
+          <div class="track-volumes">
+            <label>系统音轨音量<input id="system-volume" type="range" min="0" max="100" value="100"></label>
+            <label>麦克风音轨音量<input id="microphone-volume" type="range" min="0" max="100" value="100"></label>
+          </div>
+          <div class="controls">
+            <button type="button" id="library-rename">重命名</button>
+            <button type="button" id="library-trash">移到废纸篓</button>
+          </div>
+        </section>
+      </div>
     </section>
-    <footer>
-      <button id="open" type="button" lang="en" disabled>Open Recording Folder</button>
-      <p id="directory"></p>
-    </footer>
   </main>
+  <dialog id="rename-dialog" aria-labelledby="rename-title">
+    <h1 id="rename-title">重命名录音</h1>
+    <form method="dialog">
+      <label for="library-name">名称</label>
+      <input id="library-name" type="text" required maxlength="240" autofocus>
+      <div class="controls">
+        <button value="cancel" formnovalidate>取消</button>
+        <button value="rename">保存名称</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="trash-dialog" aria-labelledby="trash-title">
+    <h1 id="trash-title">移到废纸篓</h1>
+    <p id="trash-description"></p>
+    <form method="dialog" class="controls">
+      <button value="cancel" autofocus>取消</button>
+      <button value="trash" class="danger">移到废纸篓</button>
+    </form>
+  </dialog>
   <script type="module" src="/desktop/main.ts"></script>
 </body>
 </html>

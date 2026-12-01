@@ -35,13 +35,19 @@ final class RecordingSession: @unchecked Sendable {
     private(set) var systemWriter: TrackWriter?
     private(set) var microphoneWriter: TrackWriter?
 
-    init() throws {
+    private var directoryLock: SessionDirectoryLock?
+
+    static func recordingsRoot(createSupport: Bool = false) throws -> URL {
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                               appropriateFor: nil, create: true)
-        directory = base.appendingPathComponent("InterviewRecord Spike/Recordings", isDirectory: true)
-            .appendingPathComponent(id.uuidString, isDirectory: true)
+                                               appropriateFor: nil, create: createSupport)
+        return base.appendingPathComponent("InterviewRecord Spike/Recordings", isDirectory: true)
+    }
+
+    init() throws {
+        directory = try Self.recordingsRoot(createSupport: true).appendingPathComponent(id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        directoryLock = try SessionDirectoryLock(directory, exclusive: true)
     }
 
     func start() throws {
@@ -65,6 +71,7 @@ final class RecordingSession: @unchecked Sendable {
     var elapsedSeconds: Double { hostSeconds(mach_absolute_time(), from: origin) }
 
     func finish(reason: String, issues initialIssues: [String]) -> RecordingResult {
+        defer { directoryLock = nil }
         let stoppedAt = Date()
         let elapsed = elapsedSeconds
         microphone?.stop()
@@ -112,4 +119,27 @@ private func drift(_ track: TrackReport?) -> Double? {
           last.fileFrame > first.fileFrame, track.hostGapCount == 0, track.hostNonIncreasingCount == 0,
           track.deviceDiscontinuityCount == 0, track.issues.isEmpty else { return nil }
     return end - start - Double(last.fileFrame - first.fileFrame) / track.sampleRateHz
+}
+
+// Lock the directory inode so recording and Library operations can coordinate across app processes.
+final class SessionDirectoryLock {
+    private let descriptor: Int32
+
+    init(_ directory: URL, exclusive: Bool) throws {
+        descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw CaptureError("无法打开录音目录。") }
+        if flock(descriptor, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0 {
+            close(descriptor)
+            throw CaptureError("录音目录正在使用或无法锁定。")
+        }
+    }
+
+    func matches(_ directory: URL) -> Bool {
+        var original = stat()
+        var current = stat()
+        return fstat(descriptor, &original) == 0 && lstat(directory.path, &current) == 0
+            && original.st_ino == current.st_ino && original.st_dev == current.st_dev
+    }
+
+    deinit { close(descriptor) }
 }
