@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>LSMultipleInstancesProhibited</key>
+    <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>将系统播放声音保存为独立的本地录音轨道。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>将默认麦克风声音保存为独立的本地录音轨道。</string>
+</dict>
+</plist>

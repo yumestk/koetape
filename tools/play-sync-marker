@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Play a short chirp through the Mac's current output device."""
+from array import array
+import math
+from pathlib import Path
+import subprocess
+import tempfile
+import wave
+
+rate, length = 48_000, 0.25
+signal = array("h", (
+    round(10_000 * math.sin(math.pi * t / length) ** 2
+          * math.sin(2 * math.pi * (250 * t + 3000 * t * t)))
+    for t in (i / rate for i in range(round(rate * length)))
+))
+with tempfile.TemporaryDirectory() as directory:
+    path = str(Path(directory) / "marker.wav")
+    with wave.open(path, "wb") as wav:
+        wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        wav.writeframes(signal.tobytes())
+    subprocess.run(["/usr/bin/afplay", path], check=True)

@@ -1,0 +1,115 @@
+import AVFoundation
+import CoreAudio
+import Foundation
+
+private struct TimelineReport: Encodable {
+    let schemaVersion = 1
+    let sessionID: UUID
+    let startedAt: Date
+    let stoppedAt: Date
+    let hostClock = "mach_absolute_time (Core Audio host ticks)"
+    let hostClockOrigin: UInt64
+    let elapsedSeconds: Double
+    let stopReason: String
+    let issues: [String]
+    let system: TrackReport?
+    let microphone: TrackReport?
+    let microphoneMinusSystemStartSeconds: Double?
+    let microphoneMinusSystemDurationSeconds: Double?
+    let microphoneMinusSystemDriftSeconds: Double?
+}
+
+struct RecordingResult {
+    let directory: URL
+    let status: String
+    let issues: [String]
+}
+
+final class RecordingSession: @unchecked Sendable {
+    let directory: URL
+    private let id = UUID()
+    private var startedAt = Date()
+    private var origin = mach_absolute_time()
+    private var system: SystemCapture?
+    private var microphone: MicrophoneCapture?
+    private(set) var systemWriter: TrackWriter?
+    private(set) var microphoneWriter: TrackWriter?
+
+    init() throws {
+        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                               appropriateFor: nil, create: true)
+        directory = base.appendingPathComponent("InterviewRecord Spike/Recordings", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    func start() throws {
+        let system = try SystemCapture()
+        self.system = system
+        let microphone = try MicrophoneCapture()
+        self.microphone = microphone
+        // Keep one origin across startup setup and both first-buffer timestamps.
+        startedAt = Date()
+        origin = mach_absolute_time()
+        let systemWriter = try TrackWriter(url: directory.appendingPathComponent("system.wav"), format: system.format, origin: origin)
+        self.systemWriter = systemWriter
+        let microphoneWriter = try TrackWriter(url: directory.appendingPathComponent("microphone.wav"),
+                                               format: microphone.format.streamDescription.pointee, origin: origin)
+        self.microphoneWriter = microphoneWriter
+        try system.start(writingTo: systemWriter)
+        try microphone.start(writingTo: microphoneWriter)
+    }
+
+    var microphoneRunning: Bool { microphone?.engine.isRunning == true }
+    var elapsedSeconds: Double { hostSeconds(mach_absolute_time(), from: origin) }
+
+    func finish(reason: String, issues initialIssues: [String]) -> RecordingResult {
+        let stoppedAt = Date()
+        let elapsed = elapsedSeconds
+        microphone?.stop()
+        var sessionIssues = initialIssues + (system?.stop() ?? [])
+        let systemTrack = systemWriter?.close()
+        let micTrack = microphoneWriter?.close()
+        let firstSystem = systemTrack?.firstTimedBuffer?.hostSecondsFromSessionStart
+        let firstMic = micTrack?.firstTimedBuffer?.hostSecondsFromSessionStart
+        let startDifference = difference(firstMic, firstSystem)
+        let driftDifference = difference(drift(micTrack), drift(systemTrack))
+        let report = TimelineReport(
+            sessionID: id, startedAt: startedAt, stoppedAt: stoppedAt, hostClockOrigin: origin,
+            elapsedSeconds: elapsed, stopReason: reason, issues: sessionIssues,
+            system: systemTrack, microphone: micTrack,
+            microphoneMinusSystemStartSeconds: startDifference,
+            microphoneMinusSystemDurationSeconds: difference(micTrack?.durationSeconds, systemTrack?.durationSeconds),
+            microphoneMinusSystemDriftSeconds: driftDifference
+        )
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(report).write(to: directory.appendingPathComponent("timeline.json"), options: .atomic)
+        } catch {
+            sessionIssues.append("Save timeline.json failed: \(error.localizedDescription)")
+        }
+        let issues = sessionIssues + (systemTrack?.issues.map { "System: \($0)" } ?? [])
+            + (micTrack?.issues.map { "Microphone: \($0)" } ?? [])
+        let status: String
+        if reason == "start-failed" { status = "启动失败" }
+        else if issues.isEmpty { status = "录音已保存，两路均收到信号" }
+        else { status = "录音已结束，请查看采集诊断" }
+        return RecordingResult(directory: directory, status: status, issues: issues)
+    }
+}
+
+private func difference(_ lhs: Double?, _ rhs: Double?) -> Double? {
+    guard let lhs, let rhs else { return nil }
+    return lhs - rhs
+}
+
+private func drift(_ track: TrackReport?) -> Double? {
+    guard let track, let first = track.firstTimedBuffer, let last = track.lastTimedBuffer,
+          let start = first.hostSecondsFromSessionStart, let end = last.hostSecondsFromSessionStart,
+          last.fileFrame > first.fileFrame, track.hostGapCount == 0, track.hostNonIncreasingCount == 0,
+          track.deviceDiscontinuityCount == 0, track.issues.isEmpty else { return nil }
+    return end - start - Double(last.fileFrame - first.fileFrame) / track.sampleRateHz
+}

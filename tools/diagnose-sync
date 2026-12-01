@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Read-only dual-track alignment diagnostics for the macOS spike."""
+import argparse
+from array import array
+from bisect import bisect_left
+from contextlib import ExitStack
+import json
+import math
+from operator import mul
+from pathlib import Path
+import sys
+import wave
+
+RATE = 4000
+TEMPLATE = 480
+MIN_RMS = 0.001
+
+
+def duration(audio):
+    return audio.getnframes() / audio.getframerate()
+
+
+def samples(audio, start, end):
+    """Return box-averaged mono samples on a fixed analysis grid."""
+    first = max(0, math.ceil(start * RATE))
+    rate = audio.getframerate()
+    last = min(math.floor(end * RATE), audio.getnframes() * RATE // rate)
+    if last <= first:
+        return first, []
+    frame = first * rate // RATE
+    audio.setpos(frame)
+    count = last * rate // RATE - frame
+    pcm = array("h", audio.readframes(count))
+    if len(pcm) != count * audio.getnchannels():
+        raise ValueError("WAV 数据短于文件头声明的长度")
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    channels = audio.getnchannels()
+    prefix = [0]
+    if channels == 1:
+        values = iter(pcm)
+    else:
+        values = (left + right for left, right in zip(pcm[::2], pcm[1::2]))
+    for value in values:
+        prefix.append(prefix[-1] + value)
+    output = []
+    for index in range(first, last):
+        a = index * rate // RATE - frame
+        b = (index + 1) * rate // RATE - frame
+        output.append((prefix[b] - prefix[a]) / ((b - a) * channels * 32768))
+    return first, output
+
+
+def power(values):
+    mean = sum(values) / len(values)
+    return sum((v - mean) ** 2 for v in values)
+
+
+def measure(system, mic, window, radius, zero_delta):
+    """Match a short system template in a bounded microphone lag range."""
+    origin, source = samples(system, *window)
+    result = {"system_search_window_s": window, "confidence": "uncertain"}
+    if len(source) < TEMPLATE:
+        return dict(result, reason="系统轨窗口太短")
+    starts = range(0, len(source) - TEMPLATE + 1, TEMPLATE // 4)
+    start = max(starts, key=lambda i: power(source[i:i + TEMPLATE]))
+    template = source[start:start + TEMPLATE]
+    strength = power(template)
+    if strength < TEMPLATE * MIN_RMS**2:
+        return dict(result, reason="系统轨信号太弱")
+    at = (origin + start) / RATE
+    predicted = at - zero_delta
+    mic_origin, target = samples(mic, predicted - radius, predicted + radius + TEMPLATE / RATE)
+    if len(target) <= TEMPLATE:
+        return dict(result, reason="麦克风搜索范围缺少可比较样本")
+
+    mean = sum(template) / TEMPLATE
+    template = [v - mean for v in template]
+    sums, squares = [0.0], [0.0]
+    for value in target:
+        sums.append(sums[-1] + value)
+        squares.append(squares[-1] + value * value)
+    scores = []
+    for i in range(len(target) - TEMPLATE + 1):
+        end = i + TEMPLATE
+        total = sums[end] - sums[i]
+        energy = squares[end] - squares[i] - total * total / TEMPLATE
+        if energy < TEMPLATE * MIN_RMS**2:
+            scores.append(0.0)
+        else:
+            dot = sum(map(mul, template, target[i:end]))
+            scores.append(min(1.0, abs(dot) / math.sqrt(strength * energy)))
+    best = max(range(len(scores)), key=scores.__getitem__)
+    peak = scores[best]
+    runner = max((score for i, score in enumerate(scores) if abs(i - best) >= RATE * 0.008), default=0.0)
+    result.update(correlation=peak, competing_correlation=runner)
+    if peak < 0.40:
+        return dict(result, reason="相关性过低或麦克风信号太弱")
+    if peak - runner < 0.08:
+        return dict(result, reason="存在相近的竞争匹配，可能是重复声音、周期信号或回声")
+    if best in (0, len(scores) - 1):
+        return dict(result, reason="峰值位于搜索边界，请检查窗口或调整搜索范围")
+    matched = (mic_origin + best) / RATE
+    return dict(result, confidence="high" if peak >= 0.70 and peak - runner >= 0.15 else "moderate",
+                system_s=at, microphone_s=matched, file_offset_ms=(matched - at) * 1000)
+
+
+def read_timeline(directory, tracks):
+    notes = []
+    try:
+        with (directory / "timeline.json").open() as stream:
+            meta = json.load(stream)
+    except (OSError, ValueError) as error:
+        return [{}, {}], [f"无法读取 timeline.json（{error}），仅报告文件时间轴"]
+    if (not isinstance(meta, dict) or meta.get("schemaVersion") != 1
+            or meta.get("hostClock") != "mach_absolute_time (Core Audio host ticks)"
+            or type(meta.get("hostClockOrigin")) is not int or meta["hostClockOrigin"] <= 0):
+        return [{}, {}], ["元数据版本或共同宿主时钟未经确认"]
+    if meta.get("issues") or meta.get("stopReason") != "user-stop":
+        notes.append(f"会话停止原因 {meta.get('stopReason')}，诊断 {meta.get('issues')}")
+    maps = []
+    for name, audio in zip(("system", "microphone"), tracks):
+        track = meta.get(name) or {}
+        if not isinstance(track, dict):
+            track = {}
+        points = {}
+        maps.append(points)
+        if (track.get("file") != name + ".wav" or track.get("fileFrames") != audio.getnframes()
+                or track.get("sampleRateHz") != audio.getframerate()
+                or track.get("channels") != audio.getnchannels()):
+            notes.append(f"{name} 的元数据与 WAV 参数不一致，无法映射宿主时间")
+            continue
+        if track.get("issues"):
+            notes.append(f"{name} 记录了采集诊断 {track['issues']}")
+        if track.get("invalidHostTimestampBuffers") or track.get("anchorsOmittedAtCapacity"):
+            notes.append(f"{name} 有无效时间戳或被省略的锚点，只在有覆盖的位置映射")
+        if any(track.get(key) != 0 for key in
+               ("hostGapCount", "hostNonIncreasingCount", "deviceDiscontinuityCount")):
+            notes.append(f"{name} 的连续性未经确认，跳过该轨宿主时间映射")
+            continue
+        anchors = track.get("anchors")
+        if not isinstance(anchors, list):
+            anchors = []
+        for anchor in [track.get("firstTimedBuffer"), *anchors, track.get("lastTimedBuffer")]:
+            if not isinstance(anchor, dict):
+                continue
+            frame, host = anchor.get("fileFrame"), anchor.get("hostSecondsFromSessionStart")
+            if (type(frame) is int and 0 <= frame < audio.getnframes()
+                    and type(host) in (int, float) and math.isfinite(host)):
+                if frame in points and points[frame] != host:
+                    points.clear()
+                    break
+                points[frame] = host
+        ordered = sorted(points.items())
+        if len(ordered) < 2 or any(b[1] <= a[1] for a, b in zip(ordered, ordered[1:])):
+            points.clear()
+            notes.append(f"{name} 缺少一致且递增的有效宿主锚点")
+    return maps, notes
+
+
+def host_time(points, frame, rate):
+    if not points:
+        return None
+    keys = sorted(points)
+    i = bisect_left(keys, frame)
+    if i < len(keys) and keys[i] == frame:
+        return points[keys[i]]
+    if not 0 < i < len(keys):
+        return None
+    left, right = keys[i-1:i+1]
+    if right - left > 2 * rate:
+        return None
+    return points[left] + (points[right] - points[left]) * (frame - left) / (right - left)
+
+
+def diagnose(directory, times=None, middle=False, radius=0.4):
+    with ExitStack() as stack:
+        tracks = [stack.enter_context(wave.open(str(directory / (name + ".wav")), "rb"))
+                  for name in ("system", "microphone")]
+        for audio in tracks:
+            if (audio.getsampwidth() != 2 or audio.getnchannels() not in (1, 2)
+                    or not RATE <= audio.getframerate() <= 384_000 or audio.getnframes() <= 0):
+                raise ValueError("需要非空的 16-bit PCM 单/双声道 WAV，采样率 4–384 kHz")
+        system, mic = tracks
+        total = duration(system)
+        maps, notes = read_timeline(directory, tracks)
+        # Use the first valid anchor's file position to estimate the difference of WAV zero points.
+        zeros = [points[min(points)] - min(points) / audio.getframerate() if points else None
+                 for points, audio in zip(maps, tracks)]
+        zero_delta = zeros[1] - zeros[0] if None not in zeros else None
+        if times:
+            if any(not 0 <= t <= total for t in times):
+                raise ValueError("--at 必须是系统 WAV 范围内的秒数")
+            windows = [(max(0, t - 0.6), min(total, t + 0.6)) for t in times]
+        else:
+            width = min(8.0, total / 3)
+            windows = [(0, width), (total - width, total)]
+            if middle:
+                windows.insert(1, ((total - width) / 2, (total + width) / 2))
+        if any(a[1] - b[0] > 1e-9 for a, b in zip(windows, windows[1:])):
+            raise ValueError("标记窗口重叠，请按时间顺序指定相隔至少 1.2 秒的事件")
+        events = []
+        for window in windows:
+            event = measure(system, mic, window, radius, zero_delta or 0)
+            if "file_offset_ms" in event:
+                hosts = [host_time(points, event[key] * audio.getframerate(), audio.getframerate())
+                         for points, key, audio in zip(maps, ("system_s", "microphone_s"), tracks)]
+                if None not in hosts:
+                    event["host_offset_ms"] = (hosts[1] - hosts[0]) * 1000
+            events.append(event)
+        result = {"system_duration_s": total, "microphone_duration_s": duration(mic),
+                  "estimated_mic_minus_system_wav_zero_ms": None if zero_delta is None else zero_delta * 1000,
+                  "events": events, "notes": notes, "drift": None}
+        early, late = events[0], events[-1]
+        if len(events) >= 2 and all("file_offset_ms" in e for e in (early, late)):
+            span = late["system_s"] - early["system_s"]
+            if span >= 5:
+                change = late["file_offset_ms"] - early["file_offset_ms"]
+                result["drift"] = {"span_s": span, "file_change_ms": change,
+                                   "file_ppm": change * 1000 / span}
+                if all("host_offset_ms" in e for e in (early, late)):
+                    result["drift"]["host_change_ms"] = late["host_offset_ms"] - early["host_offset_ms"]
+                # Independent middle markers can reveal a jump or misidentified endpoint.
+                residuals = [abs(e["file_offset_ms"] - early["file_offset_ms"]
+                                 - change * (e["system_s"] - early["system_s"]) / span)
+                             for e in events[1:-1] if "file_offset_ms" in e]
+                if residuals:
+                    result["drift"]["max_intermediate_residual_ms"] = max(residuals)
+                robust = (span >= 30 and not notes and bool(residuals) and max(residuals) <= 2
+                          and all(e["confidence"] == "high" for e in events))
+                result["drift"]["confidence"] = "corroborated" if robust else "indicative"
+        if result["drift"] is None:
+            notes.append("首尾匹配不足或间距小于 5 秒，无法估计漂移")
+        if any("file_offset_ms" in e and "host_offset_ms" not in e for e in events):
+            notes.append("部分事件缺少连续锚点覆盖，仅报告其 WAV 时间")
+        if zero_delta is None:
+            notes.append("无法估计 WAV 零点差，搜索以相同文件时间为中心")
+        notes.append("偏移包含声学传播与设备缓冲，环境变化可能表现为漂移")
+        return result
+
+
+def print_report(report):
+    print(f"时长  系统 {report['system_duration_s']:.3f}s / 麦克风 {report['microphone_duration_s']:.3f}s")
+    zero = report["estimated_mic_minus_system_wav_zero_ms"]
+    if zero is not None:
+        print(f"元数据估计 WAV 零点差  {zero:+.3f}ms（麦克风 − 系统）")
+    for i, event in enumerate(report["events"], 1):
+        if event["confidence"] == "uncertain":
+            print(f"事件 {i}  不确定  {event['reason']}")
+            continue
+        host = f" / 宿主 {event['host_offset_ms']:+.3f}ms" if "host_offset_ms" in event else ""
+        print(f"事件 {i}  系统 {event['system_s']:.4f}s → 麦克风 {event['microphone_s']:.4f}s"
+              f"  WAV {event['file_offset_ms']:+.3f}ms{host}"
+              f"  {event['confidence']} (NCC {event['correlation']:.2f})")
+    drift = report["drift"]
+    if drift:
+        print(f"首尾 WAV 偏移变化  {drift['file_change_ms']:+.3f}ms / {drift['span_s']:.3f}s"
+              f" ≈ {drift['file_ppm']:+.1f}ppm（{drift['confidence']}）")
+        if "host_change_ms" in drift:
+            print(f"首尾宿主偏移变化  {drift['host_change_ms']:+.3f}ms")
+    for note in report["notes"]:
+        print(f"- {note}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--at", type=float, action="append", help="系统 WAV 中的事件近似秒数，可重复")
+    parser.add_argument("--middle", action="store_true", help="自动窗口增加中段")
+    parser.add_argument("--lag", type=float, default=0.4, help="以预测位置为中心的最大搜索半径（秒）")
+    parser.add_argument("--json", action="store_true", help="输出 JSON 到标准输出")
+    args = parser.parse_args()
+    if not 0.01 <= args.lag <= 2 or (args.at and args.middle):
+        parser.error("--lag 必须在 0.01 到 2 秒之间，--at 与 --middle 不能同时用")
+    try:
+        report = diagnose(args.directory, args.at, args.middle, args.lag)
+    except (OSError, ValueError, EOFError, wave.Error) as error:
+        parser.exit(2, f"诊断失败：{error}\n")
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
+    else:
+        print_report(report)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InterviewRecord</title>
+  <link rel="stylesheet" href="/desktop/style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>InterviewRecord</h1>
+      <p>录制系统声音和默认麦克风，并保存到本机。开始前请取得必要的录音同意。</p>
+    </header>
+    <section class="recorder" aria-labelledby="recording-title">
+      <h2 id="recording-title">录音</h2>
+      <p id="elapsed" role="timer" aria-label="录音持续时间">00:00</p>
+      <p id="status" role="status">正在连接录音模块</p>
+      <dl>
+        <div><dt>系统声音</dt><dd id="system">—</dd></div>
+        <div><dt>麦克风</dt><dd id="microphone">—</dd></div>
+      </dl>
+      <div class="controls">
+        <button id="start" type="button" lang="en" disabled>Start Recording</button>
+        <button id="stop" type="button" lang="en" disabled>Stop Recording</button>
+      </div>
+      <p id="issues" role="alert"></p>
+    </section>
+    <footer>
+      <button id="open" type="button" lang="en" disabled>Open Recording Folder</button>
+      <p id="directory"></p>
+    </footer>
+  </main>
+  <script type="module" src="/desktop/main.ts"></script>
+</body>
+</html>
