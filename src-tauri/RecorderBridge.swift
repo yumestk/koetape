@@ -70,7 +70,7 @@ private final class RecorderController: NSObject {
     }
 
     private func microphoneDenied() {
-        complete("麦克风访问未获授权", issues: ["请在系统设置 → 隐私与安全性 → 麦克风中允许 InterviewRecord。"])
+        complete("麦克风访问未获授权", issues: ["请在系统设置 → 隐私与安全性 → 麦克风中允许 KoeTape。"])
     }
 
     private func startCapture() {

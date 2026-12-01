@@ -75,7 +75,7 @@ fn main() {
             open_recording_folder
         ])
         .build(tauri::generate_context!())
-        .expect("build InterviewRecord")
+        .expect("build KoeTape")
         .run(move |app, event| match event {
             RunEvent::WindowEvent {
                 event: WindowEvent::CloseRequested { api, .. },

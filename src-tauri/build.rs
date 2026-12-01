@@ -20,7 +20,7 @@ fn main() {
     let arch = match env::var("TARGET").expect("Rust target").as_str() {
         "aarch64-apple-darwin" => "arm64",
         "x86_64-apple-darwin" => "x86_64",
-        _ => panic!("InterviewRecord currently builds for macOS only"),
+        _ => panic!("KoeTape currently builds for macOS only"),
     };
     let sources = [
         "../Sources/Capture.swift",
